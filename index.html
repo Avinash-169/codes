@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Image Classifier → PDF Report</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:Inter,system-ui}
+body{background:#0d0d0d;color:#fff;height:100vh;display:flex;justify-content:center;align-items:center;padding:20px}
+.container{width:100%;max-width:650px;background:rgba(255,255,255,0.06);backdrop-filter:blur(14px);border-radius:20px;padding:30px;border:1px solid rgba(255,255,255,0.08);animation:fade .5s ease}
+@keyframes fade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+h1{text-align:center;font-weight:400;margin-bottom:18px}
+.upload-zone{border:2px dashed #777;border-radius:14px;text-align:center;padding:26px;cursor:pointer;transition:.2s}
+.upload-zone:hover{background:rgba(255,255,255,0.04)}
+.preview-image{margin-top:12px;max-width:100%;border-radius:14px;display:none}
+.btn{margin-top:14px;width:100%;padding:12px;background:#fff;color:#000;font-weight:600;border:none;border-radius:30px;cursor:pointer;transition:.2s}
+.btn:disabled{background:#333;color:#666}
+.status{text-align:center;margin-top:12px;font-size:.9rem;color:#bbb}
+.error{color:#ff7777;text-align:center;margin-top:10px}
+.loader{border:4px solid rgba(255,255,255,0.1);border-top:4px solid #fff;border-radius:50%;width:32px;height:32px;margin:14px auto;animation:spin 1s linear infinite;display:none}
+@keyframes spin{100%{transform:rotate(360deg)}}
+.result-card{margin-top:16px;background:rgba(255,255,255,0.06);border-radius:12px;padding:16px;border:1px solid rgba(255,255,255,0.1);display:none}
+.label{color:#ccc;font-size:.85rem;margin-bottom:4px}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Image → PDF Report</h1>
+
+<div class="upload-zone" id="uploadZone">
+<div>Drop Image or Click</div>
+<input id="fileInput" type="file" accept="image/*" style="display:none">
+<img id="previewImage" class="preview-image">
+</div>
+
+<button id="predictBtn" class="btn" disabled>Classify Image</button>
+<button id="pdfBtn" class="btn" disabled>Generate PDF Report</button>
+
+<div class="loader" id="loader"></div>
+<div class="status" id="status"></div>
+<div class="error" id="error"></div>
+
+<div class="result-card" id="resultBlock">
+<div class="label">Prediction:</div><div id="predClass"></div>
+<div class="label" style="margin-top:6px">Confidence:</div><div id="predConf"></div>
+</div>
+</div>
+
+<script>
+const fileInput=document.getElementById("fileInput");
+const uploadZone=document.getElementById("uploadZone");
+const previewImage=document.getElementById("previewImage");
+const predictBtn=document.getElementById("predictBtn");
+const pdfBtn=document.getElementById("pdfBtn");
+const statusEl=document.getElementById("status");
+const errorEl=document.getElementById("error");
+const loader=document.getElementById("loader");
+const resultBlock=document.getElementById("resultBlock");
+const predClassEl=document.getElementById("predClass");
+const predConfEl=document.getElementById("predConf");
+
+let selectedFile=null;
+let latestPrediction=null;
+
+uploadZone.addEventListener("click",()=>fileInput.click());
+fileInput.addEventListener("change",e=>handleFile(e.target.files[0]));
+
+function handleFile(file){
+if(!file)return;
+selectedFile=file;
+previewImage.src=URL.createObjectURL(file);
+previewImage.style.display="block";
+predictBtn.disabled=false;
+pdfBtn.disabled=true;
+resultBlock.style.display="none";
+errorEl.textContent="";
+}
+
+predictBtn.addEventListener("click",async()=>{
+if(!selectedFile)return;
+loader.style.display="block";
+statusEl.textContent="Classifying image…";
+predictBtn.disabled=true;
+errorEl.textContent="";
+try{
+let fd=new FormData();
+fd.append("file",selectedFile);
+let r=await fetch("/predict",{method:"POST",body:fd});
+let data=await r.json();
+latestPrediction=data;
+predClassEl.textContent=data.predicted_class;
+predConfEl.textContent=data.confidence.toFixed(1)+"%";
+resultBlock.style.display="block";
+pdfBtn.disabled=false;
+statusEl.textContent="Classification complete.";
+}catch(e){
+errorEl.textContent="Prediction failed: "+e.message;
+}finally{
+loader.style.display="none";
+predictBtn.disabled=false;
+}
+});
+
+async function generateText(prompt){
+for(let i=0;i<2;i++){
+let r=await fetch("http://localhost:11434/api/generate",{
+method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({
+model:"gemma3:1b",
+prompt,
+stream:false,
+keep_alive:"1m",
+options:{num_predict:200,temperature:0.4}
+})
+});
+let j=await r.json();
+if(j.output&&j.output.trim()!=="")return j.output;
+}
+return null;
+}
+
+function fallbackText(pred,conf){
+return `Medical Summary Report
+
+Condition Detected: ${pred}
+Confidence: ${conf}%
+
+Summary:
+The model suggests that the uploaded image may show characteristics related to this condition. This is a general computer-vision analysis and not a clinical diagnosis.
+
+Potential Causes:
+• Abnormal tissue growth
+• Cell irregularity
+• Possible inflammation
+• Imaging distortion or noise
+
+Next Steps:
+• Consult a qualified medical professional
+• Undergo proper medical imaging and lab tests
+• Avoid interpreting this as a medical diagnosis
+
+Disclaimer:
+This is an AI-generated educational summary, not a medical result.`;
+}
+
+pdfBtn.addEventListener("click",async()=>{
+if(!latestPrediction)return;
+loader.style.display="block";
+statusEl.textContent="Generating report…";
+pdfBtn.disabled=true;
+errorEl.textContent="";
+
+try{
+let prompt=`Write a short clinical-style medical summary for the condition "${latestPrediction.predicted_class}". Confidence: ${latestPrediction.confidence.toFixed(1)}%. Include sections: Summary, Possible Causes, Next Steps, Disclaimer. Only 8-12 sentences.`;
+
+let text=await generateText(prompt);
+if(!text)text=fallbackText(latestPrediction.predicted_class,latestPrediction.confidence.toFixed(1));
+
+const {jsPDF}=window.jspdf;
+let doc=new jsPDF();
+doc.setFontSize(14);
+doc.text("Image Analysis Report",10,15);
+doc.setFontSize(10);
+let lines=doc.splitTextToSize(text,180);
+doc.text(lines,10,30);
+doc.save("report.pdf");
+
+statusEl.textContent="PDF downloaded.";
+}catch(e){
+errorEl.textContent="PDF failed: "+e.message;
+}finally{
+loader.style.display="none";
+pdfBtn.disabled=false;
+}
+});
+</script>
+</body>
+</html>
